@@ -235,13 +235,12 @@ const compatibilityCases: Array<[string, string, Record<string, string>, ShellPa
       {},
       {
         commands: [
-          { resource: "sl /outside", save: "sl *" },
           {
             resource: "Microsoft.PowerShell.Management\\Set-Location /outside",
             save: "Microsoft.PowerShell.Management\\Set-Location *",
           },
         ],
-        directories: [],
+        directories: ["/outside"],
       },
     ],
   ]
@@ -432,11 +431,11 @@ describe("scanner behavior on former tree-sitter gaps", () => {
 })
 
 describe("directory command set", () => {
-  test.each(["bash", "pwsh"])("retains the shared directory command set: %s", async (shell) => {
+  test("retains the shared directory command set for bash", async () => {
     const result = await Effect.runPromise(
       ShellParse.scan(
         "chdir /outside; set-location /elsewhere; push-location /stack; sl .; pop-location",
-        shell,
+        "bash",
         "/workspace",
       ),
     )
@@ -446,6 +445,20 @@ describe("directory command set", () => {
         { resource: "pop-location", save: "pop-location *" },
       ],
       directories: ["/outside", "/elsewhere", "/stack"],
+    })
+  })
+
+  test("includes the sl alias in the PowerShell directory command set", async () => {
+    const result = await Effect.runPromise(
+      ShellParse.scan(
+        "chdir /outside; set-location /elsewhere; push-location /stack; sl .; pop-location",
+        "pwsh",
+        "/workspace",
+      ),
+    )
+    expect(result).toEqual({
+      commands: [{ resource: "pop-location", save: "pop-location *" }],
+      directories: ["/outside", "/elsewhere", "/stack", "."],
     })
   })
 })

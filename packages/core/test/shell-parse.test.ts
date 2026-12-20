@@ -2,7 +2,17 @@ import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import os from "os"
 import path from "path"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { FileAccess } from "@opencode/core/file-access"
+import { Location } from "@opencode/core/location"
+import { Permission } from "@opencode/core/permission"
+import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { ShellParse } from "@opencode/core/shell/parse"
+import { ShellPermissions } from "@opencode/core/shell/permissions"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { tempLocationLayer } from "./fixture/location"
+import { it } from "./lib/effect"
+import { permissionLayer } from "./lib/permission"
 
 describe("ShellParse", () => {
   test("splits bash commands and derives reusable prefixes", async () => {
@@ -231,6 +241,69 @@ describe("ShellParse", () => {
     )
     expect(result.directories).toEqual(["..\\outside"])
   })
+
+  test("treats PowerShell sl alias as a directory command without affecting bash", async () => {
+    const pwsh = await Effect.runPromise(ShellParse.scan("sl /tmp; Get-Location", "pwsh", "/workspace"))
+    expect(pwsh).toEqual({
+      commands: [{ resource: "Get-Location", save: "Get-Location *" }],
+      directories: ["/tmp"],
+    })
+
+    const flagged = await Effect.runPromise(
+      ShellParse.scan("SL -Path /tmp; sl -LiteralPath '..\\outside'", "powershell.exe", "C:\\workspace"),
+    )
+    expect(flagged).toEqual({
+      commands: [],
+      directories: ["/tmp", "..\\outside"],
+    })
+
+    const bash = await Effect.runPromise(ShellParse.scan("sl /tmp", "/bin/bash", "/workspace"))
+    expect(bash).toEqual({
+      commands: [{ resource: "sl /tmp", save: "sl *" }],
+      directories: [],
+    })
+  })
+
+  it.live("requests external_directory permission for PowerShell sl but not bash sl", () =>
+    Effect.gen(function* () {
+      const access = yield* FileAccess.Service
+      const target = yield* access.resolve({ path: ".", kind: "directory" })
+      const expectedResource = path.join(path.resolve(target.absolute, "../outside"), "*").replaceAll("\\", "/")
+
+      const setLocation = yield* ShellPermissions.requests(access, {
+        command: "Set-Location ../outside; Get-Location",
+        program: "pwsh",
+        target,
+        policy: Effect.succeed(PermissionPolicy.empty),
+      })
+      const pwsh = yield* ShellPermissions.requests(access, {
+        command: "sl ../outside; Get-Location",
+        program: "pwsh",
+        target,
+        policy: Effect.succeed(PermissionPolicy.empty),
+      })
+      expect(pwsh).toEqual(setLocation)
+      expect(pwsh).toMatchObject([
+        { action: "external_directory", resources: [expectedResource] },
+        { action: "shell", resources: ["Get-Location"], save: ["Get-Location *"] },
+      ])
+
+      const bash = yield* ShellPermissions.requests(access, {
+        command: "sl ../outside",
+        program: "/bin/bash",
+        target,
+        policy: Effect.succeed(PermissionPolicy.empty),
+      })
+      expect(bash).toEqual([{ action: "shell", resources: ["sl ../outside"], save: ["sl *"] }])
+    }).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(LayerNode.group([FileAccess.node, Location.node]), [
+          Location.node.replace(tempLocationLayer),
+          Permission.node.replace(permissionLayer()),
+        ]),
+      ),
+    ),
+  )
 
   test("expands deterministic directory variables", async () => {
     const bash = await Effect.runPromise(ShellParse.scan("cd ~/src", "/bin/bash", "/workspace"))
